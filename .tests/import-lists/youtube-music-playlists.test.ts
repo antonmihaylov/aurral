@@ -189,6 +189,10 @@ test("client follows continuations, normalizes songs and videos, and reuses one 
       { artistName: "Video Artist", trackName: "Video Track", albumName: null, durationMs: 62_000 },
     ],
   );
+  assert.deepEqual(
+    result.tracks.map((track) => track.youtubeCredit),
+    [["Artist One"], []],
+  );
   assert.equal(result.tracks[0]?.sourceVideoId, "song0000001");
   assert.equal(result.tracks[1]?.sourceVideoId, "video000001");
   assert.deepEqual(result.stats, {

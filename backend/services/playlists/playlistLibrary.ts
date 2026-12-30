@@ -22,7 +22,8 @@ import { logger } from "../logger.ts";
 import { isDifferentSeriesInstallment, normalizeAlbumKey } from "../trackMatching/titleText.ts";
 import { MATCH_POLICY } from "../trackMatching/nativeMatcher.ts";
 import { flowPlaylistConfig, invalidateFlowPlaylistConfigCache } from "./flowPlaylistConfig.ts";
-import { pickPinnedLibraryPath, pinnedLibraryPaths } from "./libraryTrackPin.ts";
+import { reviewedDuration } from "./homeboxMatch.ts";
+import { pickPinnedLibraryPath, pinnedLibraryPath, pinnedLibraryPaths } from "./libraryTrackPin.ts";
 import {
   buildCoreTrackIdentity,
   tracksShareMembership,
@@ -166,6 +167,14 @@ const requeue = (job: DownloadJob, cause: JobCause) =>
 
 async function findLibraryTrackMatch(track: PlaylistTrack, readOnlyFolders: readonly string[]) {
   for (const { trackId, file, album } of findLibraryCopies(track)) {
+    // Approved choices already have a pin. Native matches must export this same file.
+    if (
+      track.sourceVideoId &&
+      track.durationMs &&
+      (!reviewedDuration(track.durationMs, file.durationMs ?? null) ||
+        pinnedLibraryPath({ libraryTrackId: trackId, libraryAlbumId: album.id }) !== file.path)
+    )
+      continue;
     if (
       file.source === "readonly" &&
       !readOnlyFolders.some((folder) => isPathWithin(folder, file.path))

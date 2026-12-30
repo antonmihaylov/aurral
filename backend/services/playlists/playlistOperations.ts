@@ -67,6 +67,7 @@ import {
   linkTracksToLibrary,
   releaseLibraryJobs,
 } from "./playlistLibrary.ts";
+import { pinLocal, preserveLocal } from "./homeboxPins.ts";
 import { creditVideoPerformers } from "../importLists/youtubeVideoCredits.ts";
 import { unknownList } from "../../../lib/unknownList.ts";
 import { isRecord } from "../../../lib/isRecord.ts";
@@ -464,6 +465,11 @@ function afterTracksLinked(
   schedulePlaylistMbidEnrichment(playlistId, { reason, priority: 5 });
 }
 
+function isYoutubeImport(payload: OperationPayload) {
+  const source = isRecord(payload.importSource) ? payload.importSource.provider : null;
+  return (source ?? payload.importProvider) === "youtube-music-playlist";
+}
+
 async function createStaticPlaylist(payload: OperationPayload = {}) {
   const safePlaylistId = String(payload.playlistId || "").trim() || randomUUID();
   const existing = flowPlaylistConfig.getStaticPlaylist(safePlaylistId);
@@ -477,6 +483,7 @@ async function createStaticPlaylist(payload: OperationPayload = {}) {
       normalizeTrackList(await linkIndexedFiles(payload.tracks ?? [], ownerUserId)),
     ),
   );
+  if (isYoutubeImport(payload)) await pinLocal(allowedTracks, ownerUserId);
   const linked = await linkTracksToLibrary(allowedTracks, {
     startedByPlaylist: safePlaylistId,
     ...playlistDownload(ownerUserId, payload.downloadMissing !== false),
@@ -596,6 +603,7 @@ function matchCurrentTracks(
   current: StaticPlaylist["tracks"],
   incoming: PlaylistTrack[],
   matchKeys: ((track: PlaylistTrackInput) => string)[],
+  reserved?: Set<number>,
 ) {
   const unused = new Map(
     current
@@ -614,7 +622,7 @@ function matchCurrentTracks(
       if (value) byKey.set(value, [...(byKey.get(value) ?? []), index]);
     }
     incoming.forEach((track, index) => {
-      if (assigned.has(index)) return;
+      if (assigned.has(index) || reserved?.has(index)) return;
       const match = byKey.get(key(track))?.find((candidate) => {
         const current = unused.get(candidate);
         if (!current || recordingsConflict(current, track)) return false;
@@ -704,6 +712,44 @@ function assertStaticPlaylistUpdateAllowed(
   }
 }
 
+async function reconcileTracks(
+  lockedPlaylist: StaticPlaylist,
+  normalizedTracks: PlaylistTrack[],
+  mergeImportSource: boolean,
+) {
+  const local =
+    mergeImportSource && lockedPlaylist.importSource?.provider === "youtube-music-playlist"
+      ? await preserveLocal(
+          normalizedTracks,
+          lockedPlaylist.tracks,
+          lockedPlaylist.ownerUserId,
+          lockedPlaylist.id,
+        )
+      : null;
+  const { assigned, unusedJobIds } = matchCurrentTracks(
+    lockedPlaylist.tracks,
+    normalizedTracks,
+    mergeImportSource
+      ? [
+          sourceVideoKey,
+          buildPlaylistTrackIdentity,
+          buildImportTrackIdentity,
+          buildCoreTrackIdentity,
+        ]
+      : [buildPlaylistTrackIdentity],
+    local?.reserved,
+  );
+  if (local)
+    await pinLocal(
+      normalizedTracks,
+      lockedPlaylist.ownerUserId,
+      assigned,
+      lockedPlaylist.tracks,
+      local,
+    );
+  return { assigned, unusedJobIds, local };
+}
+
 async function applyStaticPlaylistUpdateInsideLock({
   safePlaylistId,
   safeName,
@@ -751,17 +797,10 @@ async function applyStaticPlaylistUpdateInsideLock({
   if (!hasTracksUpdate) {
     return { playlist: flowPlaylistConfig.updateStaticPlaylist(safePlaylistId, metadata) };
   }
-  const { assigned, unusedJobIds } = matchCurrentTracks(
-    lockedPlaylist.tracks,
+  const { assigned, unusedJobIds, local } = await reconcileTracks(
+    lockedPlaylist,
     normalizedTracks,
-    mergeImportSource
-      ? [
-          sourceVideoKey,
-          buildPlaylistTrackIdentity,
-          buildImportTrackIdentity,
-          buildCoreTrackIdentity,
-        ]
-      : [buildPlaylistTrackIdentity],
+    mergeImportSource,
   );
   // A kept download names its video first, so a same-named video gets its own.
   for (const [index, { canonicalJobId }] of assigned) {
@@ -776,6 +815,7 @@ async function applyStaticPlaylistUpdateInsideLock({
   );
   onCreatedJobIds(linked.createdJobIds);
   const nextTracks = combineAssignedAndLinkedTracks(normalizedTracks, assigned, linked.tracks);
+  local?.verifyRepairs(nextTracks);
   const keptJobIds = new Set(nextTracks.map((track) => track.canonicalJobId));
   return {
     playlist: linked.commit(() =>

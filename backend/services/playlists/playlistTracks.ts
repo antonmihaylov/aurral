@@ -1,3 +1,4 @@
+import { isRecord } from "../../../lib/isRecord.ts";
 import { UUID_REGEX } from "../../../lib/uuid.ts";
 
 export interface PlaylistTrackInput {
@@ -36,6 +37,8 @@ export interface PlaylistTrackInput {
   addedAt?: unknown;
   sourceAddedAt?: unknown;
   sourceVideoId?: unknown;
+  youtubeCredit?: unknown;
+  youtubeOriginal?: unknown;
 }
 
 /** Date an import source reports for a track, or "unknown" when the source knows none. */
@@ -69,6 +72,25 @@ const normalizeAddedDates = (track: PlaylistTrackInput) => {
   return { ...(addedAt && { addedAt }), ...(sourceAddedAt && { sourceAddedAt }) };
 };
 
+function youtubeCredits({ youtubeCredit, youtubeOriginal }: PlaylistTrackInput) {
+  if (
+    !Array.isArray(youtubeCredit) ||
+    !youtubeCredit.every((name): name is string => typeof name === "string")
+  )
+    return;
+  return {
+    youtubeCredit,
+    ...(isRecord(youtubeOriginal) &&
+      typeof youtubeOriginal.artistName === "string" &&
+      typeof youtubeOriginal.trackName === "string" && {
+        youtubeOriginal: {
+          artistName: youtubeOriginal.artistName,
+          trackName: youtubeOriginal.trackName,
+        },
+      }),
+  };
+}
+
 const normalizeOptionalTrackExtras = (track: PlaylistTrackInput) => {
   const releaseMbid = firstText(track.releaseMbid);
   const trackNumber = positiveInteger(track.trackNumber);
@@ -88,7 +110,7 @@ const normalizeOptionalTrackExtras = (track: PlaylistTrackInput) => {
     ...(libraryAlbumId && { libraryAlbumId }),
     ...(membershipId && { membershipId }),
     ...(addedByUserId && { addedByUserId }),
-    ...(sourceVideoId && { sourceVideoId }),
+    ...(sourceVideoId && { sourceVideoId, ...youtubeCredits(track) }),
     ...normalizeAddedDates(track),
   };
 };

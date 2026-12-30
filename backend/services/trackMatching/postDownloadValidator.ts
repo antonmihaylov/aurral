@@ -659,6 +659,21 @@ function exactSourceIdentity(
 ) {
   const gap = verification.durationGapMs;
   const conflict = gap != null && gap > MATCH_POLICY.maxDurationGapMs;
+  if (
+    !conflict &&
+    !trackRequest.upgradeForJobId &&
+    verification.contradictions.length === 1 &&
+    verification.contradictions[0] === "artist" &&
+    verification.evidence.includes("title") &&
+    verification.evidence.includes("duration")
+  ) {
+    return {
+      decision: POST_DOWNLOAD_DECISIONS.AMBIGUOUS,
+      reason: "Selected YouTube video matches, but the artist needs review",
+      contradictions: ["artist"],
+      verification,
+    };
+  }
   if (!conflict) {
     return {
       decision: POST_DOWNLOAD_DECISIONS.VERIFIED,

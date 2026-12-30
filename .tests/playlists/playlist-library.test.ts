@@ -202,6 +202,65 @@ const dropAllUpstream = (playlistId: string) =>
     mergeImportSource: true,
   });
 
+test("sync stops if a reviewed file would export a sibling cut even after a recording ID changes", async () => {
+  const store = await import("../../backend/services/libraryMediaStore.ts");
+  const { preserveLocal } = await import("../../backend/services/playlists/homeboxPins.ts");
+  const { playlistTrack } = await import("./fixtures.ts");
+  const artist = store.upsertLibraryArtist({ identityKey: "artist", name: "Nora Vale" });
+  const album = store.upsertLibraryAlbum({
+    identityKey: "album",
+    title: "Studio",
+    artistId: artist.id,
+  });
+  const mbid = randomUUID();
+  const track = store.upsertLibraryTrack({
+    identityKey: "song",
+    title: "Dawn",
+    artistName: "Nora Vale",
+    mbid,
+  });
+  const selected = path.join(state.baseDir, "2.flac");
+  for (const file of [path.join(state.baseDir, "1.flac"), selected]) {
+    store.upsertLibraryMediaFile({
+      source: "readonly",
+      path: file,
+      trackId: track.id,
+      albumId: album.id,
+      durationMs: 200000,
+    });
+  }
+  const row = {
+    ...playlistTrack({
+      artistName: "Radio Garden",
+      trackName: "Nora Vale - Dawn",
+      durationMs: 200000,
+    }),
+    sourceVideoId: "fixture0001",
+    youtubeCredit: [],
+  };
+  const previous = {
+    ...row,
+    membershipId: randomUUID(),
+    libraryTrackId: track.id,
+    libraryAlbumId: album.id,
+    trackMbid: randomUUID(),
+  };
+  const file = { path: selected, artist: "Nora Vale", title: "Dawn", ms: 200000, mbid };
+  const rules = path.join(state.dataDir, "homebox-youtube-matches.json");
+  await fs.writeFile(
+    rules,
+    JSON.stringify([{ ...row, youtubeId: row.sourceVideoId, owner: 1, file }]),
+  );
+  try {
+    await assert.rejects(
+      preserveLocal([row], [previous], 1, "videos"),
+      /different file would be exported/,
+    );
+  } finally {
+    await fs.unlink(rules);
+  }
+});
+
 test("a playlist adds its tracks to the Library and deleting it keeps every file", async () => {
   const reused = { artistName: "Reuse Band", albumName: "Reuse Record", trackName: "Already Here" };
   const fetched = { artistName: "Fresh Band", albumName: "Fresh Record", trackName: "Fetched" };
@@ -1475,4 +1534,172 @@ test("syncing a playlist looks up only the videos that are new to it", async (t)
   assert.deepEqual(second.slice(0, 2), first);
   assert.equal(second[2]?.artistName, "Nora Vale");
   assert.equal(searches.length, 3);
+});
+
+test("a reviewed alternative survives performer correction, repeated sync and export", async (t) => {
+  const { id: owner } = requireFixture(
+    userOps.createUser("listener", "hash", "user", { accessPlaylists: true }),
+  );
+  const title = "Skyline (Extended)";
+  const selected = await addLibraryFile({ ...remix, trackName: title });
+  db.prepare("UPDATE library_media_files SET duration_ms = 300000 WHERE path = ?").run(selected);
+  stubDeezer(t);
+  const source = { ...remixVideo, youtubeCredit: [] };
+  const file = { path: selected, artist: remix.artistName, title, ms: 300000, mbid: null };
+  const rule = {
+    ...source,
+    youtubeId: source.sourceVideoId,
+    owner,
+    file,
+    approvedAlternative: true,
+  };
+  const rules = path.join(state.dataDir, "homebox-youtube-matches.json");
+  await fs.writeFile(rules, JSON.stringify([rule]));
+  t.onTestFinished(() => fs.unlink(rules));
+  const playlistId = randomUUID();
+  await operations.processPlaylistOperation({
+    kind: "static-playlist-create",
+    playlistId,
+    name: "Reviewed",
+    ownerUserId: owner,
+    importSource: { ...synced, provider: "youtube-music-playlist" },
+    tracks: [source],
+  });
+  const { collectPlaylistFileTracks } =
+    await import("../../backend/services/playlists/playlistFileTracks.ts");
+  for (let pass = 0; pass <= 2; pass++) {
+    const current = requireFixture(config.flowPlaylistConfig.getStaticPlaylist(playlistId));
+    assert.equal(current.tracks[0]?.artistName, remix.artistName);
+    assert.deepEqual(
+      (await collectPlaylistFileTracks(playlistId)).map((entry) => entry.path),
+      [selected],
+    );
+    if (pass === 2) break;
+    await operations.processPlaylistOperation({
+      kind: "static-playlist-update",
+      playlistId,
+      tracks: await creditVideoPerformers([source], current.tracks),
+      hasTracksUpdate: true,
+      hasImportSourceUpdate: true,
+      importSource: current.importSource,
+      mergeImportSource: true,
+    });
+  }
+  const current = requireFixture(config.flowPlaylistConfig.getStaticPlaylist(playlistId));
+  const { preserveLocal } = await import("../../backend/services/playlists/homeboxPins.ts");
+  const [credited] = await creditVideoPerformers([source], current.tracks);
+  const track = requireFixture(normalizePlaylistTrack(credited));
+  await fs.writeFile(rules, JSON.stringify([{ ...rule, approvedAlternative: false }]));
+  const unapproved = await preserveLocal([track], current.tracks, owner, playlistId);
+  assert.equal(unapproved.reserved.size, 0);
+  await assert.rejects(collectPlaylistFileTracks(playlistId), /reviewed YouTube/);
+  await fs.writeFile(rules, JSON.stringify([rule]));
+  const pinned = requireFixture(current.tracks[0]);
+  const sibling = path.join(path.dirname(selected), "00-other.flac");
+  await fs.copyFile(selected, sibling);
+  const store = await import("../../backend/services/libraryMediaStore.ts");
+  store.upsertLibraryMediaFile({
+    source: "aurral",
+    path: sibling,
+    trackId: requireFixture(pinned.libraryTrackId),
+    albumId: requireFixture(pinned.libraryAlbumId),
+    durationMs: 200000,
+  });
+  await assert.rejects(collectPlaylistFileTracks(playlistId), /reviewed YouTube/);
+});
+
+test("a direct link from before video IDs survives a verified performer correction", async (t) => {
+  const { preserveLocal } = await import("../../backend/services/playlists/homeboxPins.ts");
+  const { playlistTrack } = await import("./fixtures.ts");
+  const file = await addLibraryFile(remix);
+  db.prepare("UPDATE library_media_files SET duration_ms = 200000 WHERE path = ?").run(file);
+  const local = requireFixture(
+    db
+      .prepare<[string], { track_id: number; album_id: number }>(
+        "SELECT track_id, album_id FROM library_media_files WHERE path = ?",
+      )
+      .get(file),
+  );
+  const old = {
+    ...playlistTrack(remixVideo),
+    sourceVideoId: undefined,
+    membershipId: randomUUID(),
+    libraryTrackId: local.track_id,
+    libraryAlbumId: local.album_id,
+  };
+  stubDeezer(t);
+  const [corrected] = await creditVideoPerformers([{ ...remixVideo, youtubeCredit: [] }], [old]);
+  const incoming = playlistTrack(requireFixture(corrected));
+  const preserved = await preserveLocal([incoming], [old], 1, "videos");
+  assert.deepEqual([...preserved.reserved], [0]);
+  assert.equal(incoming.libraryTrackId, old.libraryTrackId);
+});
+
+test("native YouTube matching also respects the four-second limit before saving a direct link", async () => {
+  const file = await addLibraryFile(remix);
+  db.prepare("UPDATE library_media_files SET duration_ms = 205000 WHERE path = ?").run(file);
+  const imported = {
+    ...remix,
+    durationMs: 200000,
+    sourceVideoId: "aaaaaaaaaaa",
+    youtubeCredit: [remix.artistName],
+  };
+  const importSource = { ...synced, provider: "youtube-music-playlist" };
+  const { playlist } = await createPlaylist([imported], { importSource });
+  assert.equal(playlist.tracks[0]?.libraryTrackId, undefined);
+  assert.ok(playlist.tracks[0]?.canonicalJobId);
+  const { collectPlaylistFileTracks } =
+    await import("../../backend/services/playlists/playlistFileTracks.ts");
+  assert.deepEqual(await collectPlaylistFileTracks(playlist.id), []);
+});
+
+test("pre-video-ID exports retain the same recording and exact owner-approved alternatives only", async (t) => {
+  const { exportRecording, exportReviews } =
+    await import("../../backend/services/playlists/homeboxPins.ts");
+  const { playlistTrack } = await import("./fixtures.ts");
+  const pathName = await addLibraryFile(remix);
+  const local = requireFixture(
+    db
+      .prepare<[string], { track_id: number; album_id: number }>(
+        "SELECT track_id, album_id FROM library_media_files WHERE path = ?",
+      )
+      .get(pathName),
+  );
+  const track = playlistTrack({
+    ...remix,
+    libraryTrackId: local.track_id,
+    libraryAlbumId: local.album_id,
+    durationMs: 200000,
+  });
+  const live = {
+    path: pathName,
+    title: remix.trackName,
+    artist: remix.artistName,
+    durationMs: 205000,
+  };
+  const setDuration = db.prepare("UPDATE library_media_files SET duration_ms = ? WHERE path = ?");
+  setDuration.run(205000, pathName);
+  const rules = path.join(state.dataDir, "homebox-youtube-matches.json");
+  const write = (rows: unknown[]) => fs.writeFile(rules, JSON.stringify(rows));
+  await write([]);
+  t.onTestFinished(() => fs.unlink(rules));
+  const read = async (entry: typeof track, owner = 1) =>
+    exportRecording(entry, undefined, live, owner, await exportReviews(owner));
+  assert.equal(await read(track), live);
+  assert.equal(await read({ ...track, trackName: track.trackName.toUpperCase() }), live);
+  await assert.rejects(read({ ...track, trackName: "Skyline (Live)" }), /Missing approval/);
+  const original = { ...track, artistName: "Uploader", trackName: "Original upload" };
+  await assert.rejects(read(original), /Missing approval/);
+  const file = { path: pathName, title: live.title, artist: live.artist, ms: 300000, mbid: null };
+  const rule = { ...original, owner: 1, youtubeId: "aaaaaaaaaaa", file, approvedAlternative: true };
+  live.durationMs = 300000;
+  setDuration.run(300000, pathName);
+  await write([rule]);
+  assert.equal(await read(original), live);
+  await assert.rejects(read({ ...original, albumName: "Other" }), /Missing approval/);
+  await assert.rejects(read({ ...original, trackMbid: randomUUID() }), /Missing approval/);
+  await assert.rejects(read(original, 2), /Missing approval/);
+  await assert.rejects(read({ ...original, sourceVideoId: "bbbbbbbbbbb" }), /Missing approval/);
+  await write([rule, { ...rule, youtubeId: "ccccccccccc" }]);
+  await assert.rejects(read(original), /approval|ambiguous/i);
 });

@@ -156,6 +156,19 @@ test("an exact playlist source ignores title and artist wording", async () => {
   assert.equal(result.reason, null);
 });
 
+test("an exact video with only a conflicting artist waits for review", async () => {
+  const parsed = stubParsed({ title: "Green Window", artist: "Nora Vale" }, 200);
+  const result = await validateDownloadedTrackFile({
+    request: { artistName: "Radio Garden", trackName: "Green Window", durationMs: 200000 },
+    filePath: "/staging/aaaaaaaaaaa.flac",
+    source: "ytdlp",
+    options: { parseFile: stubParseFile(parsed), exactSource: true },
+  });
+  assert.equal(result.blocked, true, JSON.stringify(result));
+  assert.equal(result.valid, false);
+  assert.deepEqual(result.contradictions, ["artist"]);
+});
+
 test("an exact playlist source still conflicts on a length gap", async () => {
   const parsed = stubParsed({ title: "Official Video", artist: "Official Channel" }, 60, {
     lossless: false,
