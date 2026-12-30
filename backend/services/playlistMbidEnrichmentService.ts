@@ -19,6 +19,10 @@ import {
   type PlaylistTrack,
 } from "./playlists/playlistTracks.ts";
 
+import { db } from "../config/db-sqlite.ts";
+const localRecording = db.prepare<[number], { mbid: string | null }>(
+  "SELECT mbid FROM library_tracks WHERE id=?",
+);
 const PLAYLIST_MBID_ENRICHMENT_DELAY_SECONDS = 20;
 
 type TrackMetadata = JobFields<
@@ -384,7 +388,20 @@ export async function enrichStaticPlaylistMbids(
     const nextTracks = currentTracks.map((track, index) => {
       const resolution = trackResolutions[index];
       if (!resolution) return track;
-      const nextTrack = applyPlaylistTrackPatch(track, resolution.resolvedTrack);
+
+      const source = resolution.resolvedTrack;
+      const local =
+        currentPlaylist.importSource?.provider === "youtube-music-playlist" &&
+        track.libraryTrackId &&
+        !track.canonicalJobId &&
+        !track.trackMbid &&
+        source.trackMbid
+          ? localRecording.get(track.libraryTrackId)?.mbid
+          : null;
+      const nextTrack = applyPlaylistTrackPatch(
+        track,
+        local && local !== source.trackMbid ? { ...source, trackMbid: null } : source,
+      );
       if (nextTrack !== track) playlistTracksUpdated += 1;
       return nextTrack;
     });
@@ -394,6 +411,13 @@ export async function enrichStaticPlaylistMbids(
       updatedPlaylist = flowPlaylistConfig.updateStaticPlaylist(safePlaylistId, {
         tracks: nextTracks,
       });
+      // Filling in a missing album can collapse two entries after the last M3U write.
+      if (
+        currentPlaylist.importSource?.provider === "youtube-music-playlist" &&
+        updatedPlaylist &&
+        updatedPlaylist.tracks.length < currentTracks.length
+      )
+        playlistManager.requestPlaylistSync([safePlaylistId]);
     }
 
     const { jobsUpdated, scanPaths } = updateEnrichedPlaylistJobs(

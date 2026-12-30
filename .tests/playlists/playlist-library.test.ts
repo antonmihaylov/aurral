@@ -202,6 +202,65 @@ const dropAllUpstream = (playlistId: string) =>
     mergeImportSource: true,
   });
 
+test("sync stops if a reviewed file would export a sibling cut even after a recording ID changes", async () => {
+  const store = await import("../../backend/services/libraryMediaStore.ts");
+  const { preserveLocal } = await import("../../backend/services/playlists/homeboxPins.ts");
+  const { playlistTrack } = await import("./fixtures.ts");
+  const artist = store.upsertLibraryArtist({ identityKey: "artist", name: "Nora Vale" });
+  const album = store.upsertLibraryAlbum({
+    identityKey: "album",
+    title: "Studio",
+    artistId: artist.id,
+  });
+  const mbid = randomUUID();
+  const track = store.upsertLibraryTrack({
+    identityKey: "song",
+    title: "Dawn",
+    artistName: "Nora Vale",
+    mbid,
+  });
+  const selected = path.join(state.baseDir, "2.flac");
+  for (const file of [path.join(state.baseDir, "1.flac"), selected]) {
+    store.upsertLibraryMediaFile({
+      source: "readonly",
+      path: file,
+      trackId: track.id,
+      albumId: album.id,
+      durationMs: 200000,
+    });
+  }
+  const row = {
+    ...playlistTrack({
+      artistName: "Radio Garden",
+      trackName: "Nora Vale - Dawn",
+      durationMs: 200000,
+    }),
+    sourceVideoId: "fixture0001",
+    youtubeCredit: [],
+  };
+  const previous = {
+    ...row,
+    membershipId: randomUUID(),
+    libraryTrackId: track.id,
+    libraryAlbumId: album.id,
+    trackMbid: randomUUID(),
+  };
+  const file = { path: selected, artist: "Nora Vale", title: "Dawn", ms: 200000, mbid };
+  const rules = path.join(state.dataDir, "homebox-youtube-matches.json");
+  await fs.writeFile(
+    rules,
+    JSON.stringify([{ ...row, youtubeId: row.sourceVideoId, owner: 1, file }]),
+  );
+  try {
+    await assert.rejects(
+      preserveLocal([row], [previous], 1, "videos"),
+      /different file would be exported/,
+    );
+  } finally {
+    await fs.unlink(rules);
+  }
+});
+
 test("a playlist adds its tracks to the Library and deleting it keeps every file", async () => {
   const reused = { artistName: "Reuse Band", albumName: "Reuse Record", trackName: "Already Here" };
   const fetched = { artistName: "Fresh Band", albumName: "Fresh Record", trackName: "Fetched" };
@@ -1475,4 +1534,55 @@ test("syncing a playlist looks up only the videos that are new to it", async (t)
   assert.deepEqual(second.slice(0, 2), first);
   assert.equal(second[2]?.artistName, "Nora Vale");
   assert.equal(searches.length, 3);
+});
+
+test("a reviewed alternative survives performer correction, repeated sync and export", async (t) => {
+  const { id: owner } = requireFixture(
+    userOps.createUser("listener", "hash", "user", { accessPlaylists: true }),
+  );
+  const title = "Skyline (Extended)";
+  const selected = await addLibraryFile({ ...remix, trackName: title });
+  db.prepare("UPDATE library_media_files SET duration_ms = 300000 WHERE path = ?").run(selected);
+  stubDeezer(t);
+  const source = { ...remixVideo, youtubeCredit: [] };
+  const file = { path: selected, artist: remix.artistName, title, ms: 300000, mbid: null };
+  const rule = {
+    ...source,
+    youtubeId: source.sourceVideoId,
+    owner,
+    file,
+    approvedAlternative: true,
+  };
+  const rules = path.join(state.dataDir, "homebox-youtube-matches.json");
+  await fs.writeFile(rules, JSON.stringify([rule]));
+  t.onTestFinished(() => fs.unlink(rules));
+  const playlistId = randomUUID();
+  await operations.processPlaylistOperation({
+    kind: "static-playlist-create",
+    playlistId,
+    name: "Reviewed",
+    ownerUserId: owner,
+    importSource: { ...synced, provider: "youtube-music-playlist" },
+    tracks: [source],
+  });
+  const { collectPlaylistFileTracks } =
+    await import("../../backend/services/playlists/playlistFileTracks.ts");
+  for (let pass = 0; pass <= 2; pass++) {
+    const current = requireFixture(config.flowPlaylistConfig.getStaticPlaylist(playlistId));
+    assert.equal(current.tracks[0]?.artistName, remix.artistName);
+    assert.deepEqual(
+      (await collectPlaylistFileTracks(playlistId)).map((entry) => entry.path),
+      [selected],
+    );
+    if (pass === 2) break;
+    await operations.processPlaylistOperation({
+      kind: "static-playlist-update",
+      playlistId,
+      tracks: await creditVideoPerformers([source], current.tracks),
+      hasTracksUpdate: true,
+      hasImportSourceUpdate: true,
+      importSource: current.importSource,
+      mergeImportSource: true,
+    });
+  }
 });

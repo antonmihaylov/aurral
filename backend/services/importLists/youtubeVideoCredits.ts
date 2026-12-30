@@ -27,7 +27,17 @@ export function creditVideoPerformers<Track extends PlaylistTrackInput>(
     if (!credit) return track;
     const saved = known.get(normalizedSourceVideoId(track.sourceVideoId));
     if (saved?.trackName === track.trackName) return track;
-    const credited = { ...track, ...credit };
+    // Keep the original label for owner-approved file choices made before credit correction.
+    const credited = {
+      ...track,
+      ...credit,
+      ...(Array.isArray(track.youtubeCredit) && {
+        youtubeOriginal: {
+          artistName: String(track.artistName),
+          trackName: String(track.trackName),
+        },
+      }),
+    };
     if (saved?.artistName === credit.artistName && saved.trackName === credit.trackName) {
       return credited;
     }

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { db } from "../../config/db-sqlite.ts";
+import { exportRecording } from "./homeboxPins.ts";
 import { libraryTagsByPath } from "../libraryTrackLookup.ts";
 import { playlistJobEntries } from "./playlistJobs.ts";
 import { flowPlaylistConfig } from "./flowPlaylistConfig.ts";
@@ -116,7 +117,10 @@ export async function collectPlaylistFileTracks(entityId: string) {
       playlistJobEntries(staticPlaylist).map(({ job, trackIndex }) => [trackIndex, job]),
     );
     for (const [index, track] of staticPlaylist.tracks.entries()) {
-      const resolved = await resolveStaticTrackEntry(track, jobByTrackIndex.get(index));
+      const job = jobByTrackIndex.get(index);
+      let resolved = await resolveStaticTrackEntry(track, job);
+      if (resolved && staticPlaylist.importSource?.provider === "youtube-music-playlist")
+        resolved = await exportRecording(track, job, resolved, staticPlaylist.ownerUserId);
       if (resolved) tracks.push(resolved);
     }
     return tracks;
