@@ -128,27 +128,79 @@ export async function exportReviews(owner: unknown) {
   return ownerReviews(await reviewRows(), owner);
 }
 
+function approvedExport(row: Record<string, unknown> | undefined, file: CompletedFile) {
+  const spec = row?.file;
+  return (
+    row?.approvedAlternative === true &&
+    isRecord(spec) &&
+    spec.path === file.path &&
+    spec.ms === file.ms &&
+    spec.artist === file.artist &&
+    spec.title === file.title &&
+    spec.mbid === file.trackMbid
+  );
+}
+
+function sameRecordingExport(track: PlaylistTrack, file: CompletedFile) {
+  return Boolean(
+    track.durationMs &&
+    file.ms &&
+    Math.abs(track.durationMs - file.ms) <= MATCH_POLICY.maxDurationGapMs &&
+    !recordingsConflict(track, file) &&
+    ((track.trackMbid && track.trackMbid === file.trackMbid) ||
+      (track.artistName === file.artist && track.trackName === file.title)),
+  );
+}
+
+// Before the first source refresh, existing direct links have no upstream video ID.
+// Validate their current file for export only. Never assign an ID or select a new file.
+function legacyExport(
+  track: PlaylistTrack,
+  live: FileEntry,
+  rules: ReturnType<typeof ownerReviews>,
+) {
+  if (track.sourceVideoId) return false;
+  const file = completedFile.get(live.path);
+  if (!file || file.tid !== track.libraryTrackId || file.aid !== track.libraryAlbumId) return false;
+  const matches = [...rules.values()].filter(
+    (row) =>
+      row.artistName === track.artistName &&
+      row.trackName === track.trackName &&
+      row.durationMs === track.durationMs &&
+      isRecord(row.file),
+  );
+  return matches.length
+    ? matches.length === 1 && approvedExport(matches[0], file)
+    : sameRecordingExport(track, file);
+}
+
 // A rescan can change the preferred file without another playlist sync.
+function exportRule(track: PlaylistTrack, live: FileEntry, rules: ReturnType<typeof ownerReviews>) {
+  const rule = rules.get(track.sourceVideoId ?? "");
+  if (!rule || !isRecord(rule.file)) return;
+  if (
+    rule.file.path !== live.path ||
+    rule.file.ms !== live.durationMs ||
+    rule.durationMs !== track.durationMs
+  )
+    throw new Error("The reviewed YouTube file changed. Sync the playlist before exporting.");
+  return rule;
+}
+
 function checkDirectExport(
   track: PlaylistTrack,
   live: FileEntry,
   rules: ReturnType<typeof ownerReviews>,
 ) {
-  const rule = rules.get(track.sourceVideoId ?? "");
-  const spec = rule?.file;
-  if (
-    isRecord(spec) &&
-    (spec.path !== live.path ||
-      spec.ms !== live.durationMs ||
-      rule?.durationMs !== track.durationMs)
-  )
-    throw new Error("The reviewed YouTube file changed. Sync the playlist before exporting.");
+  const rule = exportRule(track, live, rules);
   if (
     track.durationMs &&
     live.durationMs &&
-    !reviewedDuration(track.durationMs, live.durationMs, isRecord(spec) ? rule : undefined)
-  )
+    !reviewedDuration(track.durationMs, live.durationMs, rule)
+  ) {
+    if (legacyExport(track, live, rules)) return;
     throw new Error("Missing approval for a reviewed YouTube alternative.");
+  }
 }
 
 // A scan can merge different cuts into one album slot, or move the job's

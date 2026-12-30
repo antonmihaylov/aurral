@@ -1652,3 +1652,50 @@ test("native YouTube matching also respects the four-second limit before saving 
     await import("../../backend/services/playlists/playlistFileTracks.ts");
   assert.deepEqual(await collectPlaylistFileTracks(playlist.id), []);
 });
+
+test("pre-video-ID exports retain the same recording and exact owner-approved alternatives only", async (t) => {
+  const { exportRecording, exportReviews } =
+    await import("../../backend/services/playlists/homeboxPins.ts");
+  const { playlistTrack } = await import("./fixtures.ts");
+  const pathName = await addLibraryFile(remix);
+  const local = requireFixture(
+    db
+      .prepare<[string], { track_id: number; album_id: number }>(
+        "SELECT track_id, album_id FROM library_media_files WHERE path = ?",
+      )
+      .get(pathName),
+  );
+  const track = playlistTrack({
+    ...remix,
+    libraryTrackId: local.track_id,
+    libraryAlbumId: local.album_id,
+    durationMs: 200000,
+  });
+  const live = {
+    path: pathName,
+    title: remix.trackName,
+    artist: remix.artistName,
+    durationMs: 205000,
+  };
+  const setDuration = db.prepare("UPDATE library_media_files SET duration_ms = ? WHERE path = ?");
+  setDuration.run(205000, pathName);
+  const rules = path.join(state.dataDir, "homebox-youtube-matches.json");
+  const write = (rows: unknown[]) => fs.writeFile(rules, JSON.stringify(rows));
+  await write([]);
+  t.onTestFinished(() => fs.unlink(rules));
+  const read = async (entry: typeof track, owner = 1) =>
+    exportRecording(entry, undefined, live, owner, await exportReviews(owner));
+  assert.equal(await read(track), live);
+  const original = { ...track, artistName: "Uploader", trackName: "Original upload" };
+  await assert.rejects(read(original), /Missing approval/);
+  const file = { path: pathName, title: live.title, artist: live.artist, ms: 300000, mbid: null };
+  const rule = { ...original, owner: 1, youtubeId: "aaaaaaaaaaa", file, approvedAlternative: true };
+  live.durationMs = 300000;
+  setDuration.run(300000, pathName);
+  await write([rule]);
+  assert.equal(await read(original), live);
+  await assert.rejects(read(original, 2), /Missing approval/);
+  await assert.rejects(read({ ...original, sourceVideoId: "bbbbbbbbbbb" }), /Missing approval/);
+  await write([rule, { ...rule, youtubeId: "ccccccccccc" }]);
+  await assert.rejects(read(original), /approval|ambiguous/i);
+});
