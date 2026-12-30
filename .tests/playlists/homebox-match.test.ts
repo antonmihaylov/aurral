@@ -181,3 +181,14 @@ test("Only an explicitly approved alternative can exceed the four-second review 
   assert.equal(lookup(approved)(source, source, { ...failed, trackMbid: "other" }), undefined);
   assert.equal(lookup(approved)(source, { ...source, trackMbid: "other" }, failed), undefined);
 });
+
+test("performer correction keeps the original title available for transliteration", () => {
+  const local = { ...file, artist: "Jluch", title: "Cherna nosht" };
+  const corrected = {
+    ...video,
+    artistName: "Жлъч",
+    trackName: "Черна нощ",
+    youtubeOriginal: { artistName: "Channel", trackName: "Жлъч - Черна нощ" },
+  };
+  assert.equal(matcher([local])(corrected), local);
+});

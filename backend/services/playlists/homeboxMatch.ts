@@ -80,7 +80,7 @@ function request(track: VideoTrack): [string, string] | undefined {
     return [artists.join(", "), track.trackName];
   }
   // An empty credit denotes a video. Its channel is often the uploader.
-  const parts = videoParts(key(track.trackName));
+  const parts = videoParts(key(track.youtubeOriginal?.trackName ?? track.trackName));
   if (!parts) return;
   const title = parts[1].replace(
     / [([] *(?:official (?:music video|hd video|video|audio)|music video|lyrics|lyric video|audio only|видео) *[)\]]$/,
@@ -142,13 +142,7 @@ function matchesReview(
   );
 }
 
-// A reviewed choice can distinguish an uploader, alternate spelling or specific
-// mix that would be unsafe to infer. Never use playlist position as identity.
-export function reviewedMatcher(
-  files: LocalFile[],
-  rows: Record<string, unknown>[],
-  owner: unknown,
-) {
+export function ownerReviews(rows: Record<string, unknown>[], owner: unknown) {
   const byVideo = new Map<string, Record<string, unknown>>();
   for (const row of rows) {
     if (
@@ -163,6 +157,17 @@ export function reviewedMatcher(
     if (byVideo.has(row.youtubeId)) throw new Error("Duplicate reviewed YouTube ID");
     byVideo.set(row.youtubeId, row);
   }
+  return byVideo;
+}
+
+// A reviewed choice can distinguish an uploader, alternate spelling or specific
+// mix that would be unsafe to infer. Never use playlist position as identity.
+export function reviewedMatcher(
+  files: LocalFile[],
+  rows: Record<string, unknown>[],
+  owner: unknown,
+) {
+  const byVideo = ownerReviews(rows, owner);
   const byPath = new Map(files.map((file) => [file.path, file]));
   return (track: VideoTrack) => {
     if (!track.sourceVideoId || !positiveMs(track.durationMs)) return;
@@ -186,8 +191,8 @@ export function reviewedMatcher(
   };
 }
 
-function reviewedDuration(ms: number, actual: number | null, row: Record<string, unknown>) {
-  return positiveMs(actual) && (Math.abs(actual - ms) <= 4000 || row.approvedAlternative === true);
+export function reviewedDuration(ms: number, actual: number | null, row?: Record<string, unknown>) {
+  return positiveMs(actual) && (Math.abs(actual - ms) <= 4000 || row?.approvedAlternative === true);
 }
 
 function compatibleIds(

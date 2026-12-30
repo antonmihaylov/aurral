@@ -21,7 +21,14 @@ import {
   buildImportTrackIdentity,
   recordingsConflict,
 } from "./playlistTracks.ts";
-import { compatibleCredit, corroborates, matcher, reviewedMatcher } from "./homeboxMatch.ts";
+import {
+  compatibleCredit,
+  corroborates,
+  matcher,
+  ownerReviews,
+  reviewedDuration,
+  reviewedMatcher,
+} from "./homeboxMatch.ts";
 
 type Existing = StaticPlaylist["tracks"][number];
 
@@ -117,6 +124,33 @@ function sameCut(
   );
 }
 
+export async function exportReviews(owner: unknown) {
+  return ownerReviews(await reviewRows(), owner);
+}
+
+// A rescan can change the preferred file without another playlist sync.
+function checkDirectExport(
+  track: PlaylistTrack,
+  live: FileEntry,
+  rules: ReturnType<typeof ownerReviews>,
+) {
+  const rule = rules.get(track.sourceVideoId ?? "");
+  const spec = rule?.file;
+  if (
+    isRecord(spec) &&
+    (spec.path !== live.path ||
+      spec.ms !== live.durationMs ||
+      rule?.durationMs !== track.durationMs)
+  )
+    throw new Error("The reviewed YouTube file changed. Sync the playlist before exporting.");
+  if (
+    track.durationMs &&
+    live.durationMs &&
+    !reviewedDuration(track.durationMs, live.durationMs, isRecord(spec) ? rule : undefined)
+  )
+    throw new Error("Missing approval for a reviewed YouTube alternative.");
+}
+
 // A scan can merge different cuts into one album slot, or move the job's
 // file to another track. Resolve each occurrence without changing its link.
 export async function exportRecording(
@@ -124,9 +158,13 @@ export async function exportRecording(
   job: DownloadJob | undefined,
   live: FileEntry,
   owner: unknown,
+  rules: ReturnType<typeof ownerReviews>,
 ) {
+  if (!track.canonicalJobId) {
+    checkDirectExport(track, live, rules);
+    return live;
+  }
   if (
-    !track.canonicalJobId ||
     job?.id !== track.canonicalJobId ||
     job.status !== "done" ||
     !job.finalPath ||
@@ -287,6 +325,19 @@ export async function preserveLocal(
   const ordered = [...tracks.entries()].sort(
     ([, a], [, b]) => Number(!a.albumName) - Number(!b.albumName),
   );
+  function previousGroup(track: PlaylistTrack) {
+    const group = byName.get(buildCoreTrackIdentity(track));
+    if (group || !track.youtubeOriginal) return group;
+    // Before upstream stored video IDs, direct links used the channel and full title.
+    const legacy = byName.get(buildCoreTrackIdentity(track.youtubeOriginal));
+    if (
+      legacy?.length === 1 &&
+      legacy[0]?.libraryTrackId &&
+      !legacy[0].canonicalJobId &&
+      !legacy[0].sourceVideoId
+    )
+      return legacy;
+  }
   function previousTrack(track: PlaylistTrack, group: Existing[]) {
     const candidates = group.filter(
       (old) =>
@@ -327,7 +378,6 @@ export async function preserveLocal(
     const choice = reviewed(track);
     if (choice?.tid === file.tid && choice.aid === file.aid && choice !== file)
       throw new Error("A different file would be exported for a reviewed YouTube track.");
-    if (!compatibleCredit(track, file.artist) && choice !== file) return;
     return { file, selected: choice === file };
   }
   function canKeepRecording(track: PlaylistTrack, old: Existing, file: LocalFile) {
@@ -341,6 +391,12 @@ export async function preserveLocal(
     const match = retainedFile(track, old);
     if (!match) return false;
     const { file, selected } = match;
+    if (
+      !selected &&
+      (!reviewedDuration(Number(track.durationMs), file.ms) ||
+        !compatibleCredit(track, file.artist))
+    )
+      return false;
     if (!canKeepRecording(track, old, file)) return false;
     if (!(await usable(file, owner))) return false;
     track.libraryTrackId = file.tid;
@@ -350,7 +406,7 @@ export async function preserveLocal(
   }
   for (const [i, track] of ordered) {
     if (track.libraryTrackId || track.canonicalJobId || !track.durationMs) continue;
-    const group = byName.get(buildCoreTrackIdentity(track));
+    const group = previousGroup(track);
     if (!group) continue;
     const old = previousTrack(track, group);
     if (!old) continue;

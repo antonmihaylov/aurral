@@ -1585,4 +1585,52 @@ test("a reviewed alternative survives performer correction, repeated sync and ex
       mergeImportSource: true,
     });
   }
+  const current = requireFixture(config.flowPlaylistConfig.getStaticPlaylist(playlistId));
+  const { preserveLocal } = await import("../../backend/services/playlists/homeboxPins.ts");
+  const [credited] = await creditVideoPerformers([source], current.tracks);
+  const track = requireFixture(normalizePlaylistTrack(credited));
+  await fs.writeFile(rules, JSON.stringify([{ ...rule, approvedAlternative: false }]));
+  const unapproved = await preserveLocal([track], current.tracks, owner, playlistId);
+  assert.equal(unapproved.reserved.size, 0);
+  await assert.rejects(collectPlaylistFileTracks(playlistId), /reviewed YouTube/);
+  await fs.writeFile(rules, JSON.stringify([rule]));
+  const pinned = requireFixture(current.tracks[0]);
+  const sibling = path.join(path.dirname(selected), "00-other.flac");
+  await fs.copyFile(selected, sibling);
+  const store = await import("../../backend/services/libraryMediaStore.ts");
+  store.upsertLibraryMediaFile({
+    source: "aurral",
+    path: sibling,
+    trackId: requireFixture(pinned.libraryTrackId),
+    albumId: requireFixture(pinned.libraryAlbumId),
+    durationMs: 200000,
+  });
+  await assert.rejects(collectPlaylistFileTracks(playlistId), /reviewed YouTube/);
+});
+
+test("a direct link from before video IDs survives a verified performer correction", async (t) => {
+  const { preserveLocal } = await import("../../backend/services/playlists/homeboxPins.ts");
+  const { playlistTrack } = await import("./fixtures.ts");
+  const file = await addLibraryFile(remix);
+  db.prepare("UPDATE library_media_files SET duration_ms = 200000 WHERE path = ?").run(file);
+  const local = requireFixture(
+    db
+      .prepare<[string], { track_id: number; album_id: number }>(
+        "SELECT track_id, album_id FROM library_media_files WHERE path = ?",
+      )
+      .get(file),
+  );
+  const old = {
+    ...playlistTrack(remixVideo),
+    sourceVideoId: undefined,
+    membershipId: randomUUID(),
+    libraryTrackId: local.track_id,
+    libraryAlbumId: local.album_id,
+  };
+  stubDeezer(t);
+  const [corrected] = await creditVideoPerformers([{ ...remixVideo, youtubeCredit: [] }], [old]);
+  const incoming = playlistTrack(requireFixture(corrected));
+  const preserved = await preserveLocal([incoming], [old], 1, "videos");
+  assert.deepEqual([...preserved.reserved], [0]);
+  assert.equal(incoming.libraryTrackId, old.libraryTrackId);
 });
