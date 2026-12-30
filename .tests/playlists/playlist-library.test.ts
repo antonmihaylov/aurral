@@ -1634,3 +1634,21 @@ test("a direct link from before video IDs survives a verified performer correcti
   assert.deepEqual([...preserved.reserved], [0]);
   assert.equal(incoming.libraryTrackId, old.libraryTrackId);
 });
+
+test("native YouTube matching also respects the four-second limit before saving a direct link", async () => {
+  const file = await addLibraryFile(remix);
+  db.prepare("UPDATE library_media_files SET duration_ms = 205000 WHERE path = ?").run(file);
+  const imported = {
+    ...remix,
+    durationMs: 200000,
+    sourceVideoId: "aaaaaaaaaaa",
+    youtubeCredit: [remix.artistName],
+  };
+  const importSource = { ...synced, provider: "youtube-music-playlist" };
+  const { playlist } = await createPlaylist([imported], { importSource });
+  assert.equal(playlist.tracks[0]?.libraryTrackId, undefined);
+  assert.ok(playlist.tracks[0]?.canonicalJobId);
+  const { collectPlaylistFileTracks } =
+    await import("../../backend/services/playlists/playlistFileTracks.ts");
+  assert.deepEqual(await collectPlaylistFileTracks(playlist.id), []);
+});
