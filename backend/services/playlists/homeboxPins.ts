@@ -14,6 +14,7 @@ import { downloadTracker } from "../downloadJobs/downloadTracker.ts";
 import { findLibraryCopies } from "../libraryTrackLookup.ts";
 import { libraryFolderOwner } from "../libraryFolders.ts";
 import { filterBlockedArtistsForUser } from "../discovery/feedback.ts";
+import { compareSongs } from "../trackMatching/songIdentity.ts";
 import { MATCH_POLICY } from "../trackMatching/nativeMatcher.ts";
 import { pickPinnedLibraryPath, pinnedLibraryPath, pinnedLibraryPaths } from "./libraryTrackPin.ts";
 import {
@@ -128,10 +129,16 @@ export async function exportReviews(owner: unknown) {
   return ownerReviews(await reviewRows(), owner);
 }
 
-function approvedExport(row: Record<string, unknown> | undefined, file: CompletedFile) {
+function approvedExport(
+  track: PlaylistTrack,
+  row: Record<string, unknown> | undefined,
+  file: CompletedFile,
+) {
   const spec = row?.file;
   return (
     row?.approvedAlternative === true &&
+    row.albumName === track.albumName &&
+    (!track.trackMbid || track.trackMbid === file.trackMbid) &&
     isRecord(spec) &&
     spec.path === file.path &&
     spec.ms === file.ms &&
@@ -148,7 +155,11 @@ function sameRecordingExport(track: PlaylistTrack, file: CompletedFile) {
     Math.abs(track.durationMs - file.ms) <= MATCH_POLICY.maxDurationGapMs &&
     !recordingsConflict(track, file) &&
     ((track.trackMbid && track.trackMbid === file.trackMbid) ||
-      (track.artistName === file.artist && track.trackName === file.title)),
+      (track.artistName.toLowerCase() === file.artist.toLowerCase() &&
+        compareSongs(
+          { title: track.trackName, durationMs: track.durationMs },
+          { title: file.title, durationMs: file.ms },
+        ) === "same")),
   );
 }
 
@@ -170,7 +181,7 @@ function legacyExport(
       isRecord(row.file),
   );
   return matches.length
-    ? matches.length === 1 && approvedExport(matches[0], file)
+    ? matches.length === 1 && approvedExport(track, matches[0], file)
     : sameRecordingExport(track, file);
 }
 

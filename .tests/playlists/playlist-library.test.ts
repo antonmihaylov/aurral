@@ -1686,6 +1686,8 @@ test("pre-video-ID exports retain the same recording and exact owner-approved al
   const read = async (entry: typeof track, owner = 1) =>
     exportRecording(entry, undefined, live, owner, await exportReviews(owner));
   assert.equal(await read(track), live);
+  assert.equal(await read({ ...track, trackName: track.trackName.toUpperCase() }), live);
+  await assert.rejects(read({ ...track, trackName: "Skyline (Live)" }), /Missing approval/);
   const original = { ...track, artistName: "Uploader", trackName: "Original upload" };
   await assert.rejects(read(original), /Missing approval/);
   const file = { path: pathName, title: live.title, artist: live.artist, ms: 300000, mbid: null };
@@ -1694,6 +1696,8 @@ test("pre-video-ID exports retain the same recording and exact owner-approved al
   setDuration.run(300000, pathName);
   await write([rule]);
   assert.equal(await read(original), live);
+  await assert.rejects(read({ ...original, albumName: "Other" }), /Missing approval/);
+  await assert.rejects(read({ ...original, trackMbid: randomUUID() }), /Missing approval/);
   await assert.rejects(read(original, 2), /Missing approval/);
   await assert.rejects(read({ ...original, sourceVideoId: "bbbbbbbbbbb" }), /Missing approval/);
   await write([rule, { ...rule, youtubeId: "ccccccccccc" }]);
