@@ -355,7 +355,7 @@ test("album requests and upgrades of several tracks of a release try sources in 
   assert.equal(firstSource({ ...upgrade, albumGroupJobIds: [track] }), "slskd");
 });
 
-test("an imported video is tried first, then every other source in its own order", () => {
+test("an imported video respects the configured source order", () => {
   const sources = {
     slskd: { enabled: true, url: "http://127.0.0.1:9", priority: 1 },
     prowlarr: { enabled: true, url: "http://127.0.0.1:9", apiKey: "disposable" },
@@ -377,7 +377,7 @@ test("an imported video is tried first, then every other source in its own order
     return tried;
   };
   assert.deepEqual(order(), ["slskd", "usenet", "ytdlp"]);
-  assert.deepEqual(order("aaaaaaaaaaa"), ["ytdlp", "slskd", "usenet"]);
+  assert.deepEqual(order("aaaaaaaaaaa"), ["slskd", "usenet", "ytdlp"]);
   configured.mockImplementation(() => false);
   assert.deepEqual(order("bbbbbbbbbbb"), ["slskd", "usenet"]);
 });
